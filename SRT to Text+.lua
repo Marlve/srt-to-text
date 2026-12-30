@@ -1,11 +1,8 @@
 local WINDOW_TITLE = "SRT to Text+"
-local TEXT_CASES = { "Keep as is", "UPPERCASE", "lowercase" }
-
-local HOW_TO_ADD_SUBTITLES = [[This timeline has no subtitles yet.
-
-1. Drag your .srt file into the Media Pool
-2. Drag it from there onto the timeline
-3. Run this script again]]
+local TEXT_CASES = { "As typed", "UPPER", "lower" }
+local CHOOSE_FILE = "SRT file..."
+local REMEMBERED_CHOICES = "SRTtoTextPlus"
+local FILE_MODE_READ = 1
 
 local HOW_TO_ADD_TEMPLATE = [[There is no Text+ title in the Media Pool to copy.
 
@@ -61,55 +58,121 @@ local function subtitle_tracks(timeline)
     for index = 1, timeline:GetTrackCount("subtitle") do
         local items = timeline:GetItemListInTrack("subtitle", index)
         if #items > 0 then
-            local name = timeline:GetTrackName("subtitle", index)
-            table.insert(tracks, {
-                index = index,
-                items = items,
-                name = name,
-                label = string.format("%d: %s (%d captions)", index, name, #items),
-            })
+            table.insert(tracks, { index = index, items = items, name = timeline:GetTrackName("subtitle", index) })
         end
     end
     return tracks
 end
 
-local function ask_options(comp, tracks, templates)
-    local track_labels, template_labels = {}, {}
-    for _, track in ipairs(tracks) do
-        table.insert(track_labels, track.label)
+local function captions_from_track(track)
+    local captions = {}
+    for _, item in ipairs(track.items) do
+        table.insert(captions, { text = item:GetName(), first = round(item:GetStart()), last = round(item:GetEnd()) })
     end
+    return captions
+end
+
+local function read_lines(path)
+    local file = fusion:OpenFile(path, FILE_MODE_READ)
+    if not file then
+        return nil
+    end
+    local lines = {}
+    local line = file:ReadLine()
+    while line do
+        table.insert(lines, (line:gsub("[\r\n]+$", "")))
+        line = file:ReadLine()
+    end
+    file:Close()
+    return lines
+end
+
+local function seconds(hours, minutes, whole, fraction)
+    return hours * 3600 + minutes * 60 + whole + tonumber("0." .. fraction)
+end
+
+local function captions_from_lines(lines, first_frame, rate)
+    local clock = "(%d+):(%d+):(%d+)[,.](%d+)"
+    local captions, current = {}, nil
+    for _, line in ipairs(lines) do
+        local h1, m1, s1, f1, h2, m2, s2, f2 = line:match(clock .. "%s*%-%->%s*" .. clock)
+        if h1 then
+            current = {
+                text = "",
+                first = first_frame + round(seconds(h1, m1, s1, f1) * rate),
+                last = first_frame + round(seconds(h2, m2, s2, f2) * rate),
+            }
+            table.insert(captions, current)
+        elseif line:match("^%s*$") then
+            current = nil
+        elseif current then
+            current.text = current.text == "" and line or current.text .. "\n" .. line
+        end
+    end
+    return captions
+end
+
+local function choose_file()
+    local path = fusion:RequestFile("", "", {
+        FReqS_Title = "Choose an SRT file",
+        FReqS_Filter = "Subtitles (*.srt)|*.srt",
+    })
+    return path ~= "" and path or nil
+end
+
+local function file_name(path)
+    return path:match("([^/\\]+)%.[^.]*$") or path
+end
+
+local function position_of(wanted, list)
+    for position, value in ipairs(list) do
+        if value == wanted then
+            return position - 1
+        end
+    end
+    return 0
+end
+
+local function ask_options(comp, sources, templates)
+    local template_names = {}
     for _, template in ipairs(templates) do
-        table.insert(template_labels, template:GetName())
+        table.insert(template_names, template:GetName())
     end
+    local remembered = fusion:GetData(REMEMBERED_CHOICES) or {}
     local answers = comp:AskUser(WINDOW_TITLE, {
-        { "Track", "Dropdown", Name = "Subtitles", Options = track_labels, Default = 0 },
-        { "Template", "Dropdown", Name = "Text+ style", Options = template_labels, Default = 0 },
-        { "Case", "Dropdown", Name = "Letters", Options = TEXT_CASES, Default = 0 },
-        { "Gap", "Slider", Name = "Close gaps up to (frames)", Default = 0, Min = 0, Max = 60, Integer = true },
-        { "OneLine", "Checkbox", Name = "Put each caption on one line", Default = 0 },
-        { "NoPunctuation", "Checkbox", Name = "Remove commas and full stops at the end", Default = 0 },
-        { "HideSubtitles", "Checkbox", Name = "Hide the subtitle track when done", Default = 1 },
+        { "Source", "Dropdown", Name = "Captions", Options = sources, Default = 0 },
+        { "Style", "Dropdown", Name = "Style", Options = template_names, Default = position_of(remembered.Style, template_names) },
+        { "Case", "Multibutton", Name = "Letters", Options = TEXT_CASES, Default = remembered.Case or 0 },
+        { "Gap", "Slider", Name = "Close gaps (frames)", Default = remembered.Gap or 0, Min = 0, Max = 60, Integer = true },
+        { "OneLine", "Checkbox", Name = "One line", Default = remembered.OneLine or 0, NumAcross = 2 },
+        { "NoPunctuation", "Checkbox", Name = "Trim end , .", Default = remembered.NoPunctuation or 0, NumAcross = 2 },
     })
     if not answers then
         return nil
     end
+    fusion:SetData(REMEMBERED_CHOICES, {
+        Style = template_names[answers.Style + 1],
+        Case = answers.Case,
+        Gap = answers.Gap,
+        OneLine = answers.OneLine,
+        NoPunctuation = answers.NoPunctuation,
+    })
     return {
-        track = tracks[answers.Track + 1],
-        template = templates[answers.Template + 1],
+        source = answers.Source + 1,
+        template = templates[answers.Style + 1],
         text_case = TEXT_CASES[answers.Case + 1],
         largest_gap = round(answers.Gap),
         one_line = answers.OneLine == 1,
         no_punctuation = answers.NoPunctuation == 1,
-        hide_subtitles = answers.HideSubtitles == 1,
     }
 end
 
 local function change_case(text, text_case)
-    if text_case == "UPPERCASE" then
+    if text_case == "UPPER" then
         return (text:upper():gsub("\195([\160-\182\184-\190])", function(accented)
             return "\195" .. string.char(accented:byte() - 32)
         end))
-    elseif text_case == "lowercase" then
+    elseif text_case == "lower" then
         return (text:lower():gsub("\195([\128-\150\152-\158])", function(accented)
             return "\195" .. string.char(accented:byte() + 32)
         end))
@@ -131,14 +194,20 @@ local function clean_text(text, options)
     return change_case(text, options.text_case)
 end
 
-local function plan_captions(options)
+local function plan_captions(raw_captions, options)
+    table.sort(raw_captions, function(a, b)
+        return a.first < b.first
+    end)
     local captions = {}
-    for _, item in ipairs(options.track.items) do
-        table.insert(captions, {
-            text = clean_text(item:GetName(), options),
-            first = round(item:GetStart()),
-            last = round(item:GetEnd()),
-        })
+    for _, raw in ipairs(raw_captions) do
+        local text = clean_text(raw.text, options)
+        local previous = captions[#captions]
+        if text ~= "" and previous and previous.first == raw.first then
+            previous.text = previous.text .. "\n" .. text
+            previous.last = math.max(previous.last, raw.last)
+        elseif text ~= "" then
+            table.insert(captions, { text = text, first = raw.first, last = math.max(raw.last, raw.first + 1) })
+        end
     end
     for index = 1, #captions - 1 do
         local caption, following = captions[index], captions[index + 1]
@@ -242,29 +311,62 @@ local function main()
         print("Move the playhead over a video clip, then run this script again.")
         return
     end
-    local tracks = subtitle_tracks(timeline)
-    if #tracks == 0 then
-        return show_message(comp, HOW_TO_ADD_SUBTITLES)
-    end
     local media_pool = project:GetMediaPool()
     local templates = find_templates(media_pool:GetRootFolder(), {}, {})
     if #templates == 0 then
         return show_message(comp, HOW_TO_ADD_TEMPLATE)
     end
-    local options = ask_options(comp, tracks, templates)
+
+    local tracks = subtitle_tracks(timeline)
+    local sources = {}
+    for _, track in ipairs(tracks) do
+        table.insert(sources, track.name)
+    end
+    local path
+    if #tracks == 0 then
+        path = choose_file()
+        if not path then
+            return
+        end
+        table.insert(sources, file_name(path))
+    else
+        table.insert(sources, CHOOSE_FILE)
+    end
+
+    local options = ask_options(comp, sources, templates)
     if not options then
         return
+    end
+    local track = tracks[options.source]
+    if not track and not path then
+        path = choose_file()
+        if not path then
+            return
+        end
     end
 
     local timeline_rate = frame_rate(timeline:GetSetting("timelineFrameRate"))
     local template_rate = frame_rate(options.template:GetClipProperty("FPS")) or timeline_rate
-    local captions = plan_captions(options)
+    local raw_captions
+    if track then
+        raw_captions = captions_from_track(track)
+    else
+        local lines = read_lines(path)
+        if not lines then
+            return show_message(comp, "Resolve could not open this file:\n\n" .. path)
+        end
+        raw_captions = captions_from_lines(lines, timeline:GetStartFrame(), timeline_rate)
+    end
+    local captions = plan_captions(raw_captions, options)
+    if #captions == 0 then
+        return show_message(comp, "There are no captions in " .. (track and track.name or file_name(path)) .. ".")
+    end
 
     if not timeline:AddTrack("video") then
         return show_message(comp, "Resolve could not add a video track. Nothing was changed.")
     end
     local track_index = timeline:GetTrackCount("video")
-    timeline:SetTrackName("video", track_index, "Text+ " .. options.track.name)
+    timeline:SetTrackName("video", track_index, "Text+ " .. (track and track.name or file_name(path)))
     media_pool:AppendToTimeline(clip_requests(captions, options.template, track_index, timeline_rate, template_rate))
 
     local result = fill_track(timeline, track_index, captions)
@@ -275,10 +377,15 @@ local function main()
                 .. "Check that \"%s\" is a Text+ title. %d clips could not be placed, %d had no Text+ inside.",
             options.template:GetName(), result.missing, result.without_text))
     end
-    if options.hide_subtitles then
-        timeline:SetTrackEnable("subtitle", options.track.index, false)
+    if track then
+        timeline:SetTrackEnable("subtitle", track.index, false)
     end
-    show_message(comp, describe(result, track_index, template_rate ~= timeline_rate))
+    local summary = describe(result, track_index, template_rate ~= timeline_rate)
+    if result.written == #captions and result.wrong_length == 0 then
+        print(summary)
+    else
+        show_message(comp, summary)
+    end
 end
 
 main()

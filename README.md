@@ -14,27 +14,27 @@ Restart Resolve if it was open.
 
 ## Use
 
-1. Drag your `.srt` into the Media Pool, then onto the timeline.
-2. Drag **Text+** onto the timeline, style it, then drag it into the Media Pool. This is the look every caption copies.
-3. Run **Workspace > Scripts > SRT to Text+**.
+1. Drag **Text+** onto the timeline, style it, then drag it into the Media Pool. This is the look every caption copies.
+2. Run **Workspace > Scripts > SRT to Text+** and choose your `.srt`.
 
-The captions go on a new video track on top. Your other tracks stay as they are, except that the subtitle track is hidden if you leave that option on.
+If the timeline already has a subtitle track, you can pick that instead of a file. It gets hidden afterwards so the captions don't show twice.
+
+The captions go on a new video track on top.
 
 ## Options
 
-- Pick the subtitle track and the Text+ style from a list
-- UPPERCASE or lowercase
-- Close small gaps between captions, up to a number of frames you choose
-- Put each caption on one line
-- Remove commas and full stops at the end
-- Hide the subtitle track when done
+- **Captions:** a subtitle track or an SRT file
+- **Style:** any Text+ in your Media Pool
+- **Letters:** as typed, UPPER or lower
+- **Close gaps:** joins captions that are up to this many frames apart
+- **One line:** removes line breaks
+- **Trim end , .:** removes a comma or full stop at the end
 
-SRT formatting such as `<i>` and `{\an8}` is always removed.
+Your choices are remembered for next time. SRT formatting such as `<i>` and `{\an8}` is always removed.
 
 ## Limits of the free version
 
-- Since Resolve 21.1, scripts in the free version cannot read files, so this one reads the subtitles from the timeline and not from the `.srt` itself.
-- Custom script windows and control from outside Resolve need Studio, so this uses Resolve's simple built-in dialog.
+Custom script windows and control from outside Resolve need Studio, so this uses Resolve's built-in dialog and file picker.
 
 ## If something is off
 

@@ -23,7 +23,7 @@ local function text_tool(name, follower)
 end
 
 local function run(setup)
-    local seen = { messages = {}, video = { {} }, subtitle_enabled = true, page = "edit" }
+    local seen = { messages = {}, remembered = setup.remembered, video = { {} }, subtitle_enabled = true, page = "edit" }
     local subtitles = {}
     for _, caption in ipairs(setup.captions or {}) do
         table.insert(subtitles, {
@@ -45,6 +45,7 @@ local function run(setup)
 
     local timeline = {
         GetTrackCount = function(_, kind) return kind == "video" and #seen.video or 1 end,
+        GetStartFrame = function() return 90000 end,
         GetTrackName = function() return "Subtitle 1" end,
         SetTrackName = function(_, _, _, name) seen.track_name = name end,
         GetItemListInTrack = function(_, kind, index) return kind == "video" and seen.video[index] or subtitles end,
@@ -83,6 +84,7 @@ local function run(setup)
                 table.insert(seen.messages, controls[1].Default)
                 return {}
             end
+            seen.controls = controls
             if setup.cancel then return nil end
             local answers = {}
             for _, control in ipairs(controls) do
@@ -91,7 +93,26 @@ local function run(setup)
             return answers
         end,
     }
-    local fake_fusion = { CurrentComp = not setup.starts_without_comp and comp or nil }
+    local fake_fusion = {
+        CurrentComp = not setup.starts_without_comp and comp or nil,
+        GetData = function() return seen.remembered end,
+        SetData = function(_, _, value) seen.remembered = value end,
+        RequestFile = function() return setup.srt_path end,
+        OpenFile = function(_, _, mode)
+            assert(mode == 1, "opens files for reading only")
+            if not setup.srt then return nil end
+            local rest = setup.srt
+            return {
+                ReadLine = function()
+                    if rest == "" then return nil end
+                    local line, remainder = rest:match("^([^\n]*\n?)(.*)$")
+                    rest = remainder
+                    return line
+                end,
+                Close = function() end,
+            }
+        end,
+    }
     local free_version_globals = {
         resolve = {
             GetProjectManager = function() return { GetCurrentProject = function() return project end } end,
@@ -126,7 +147,7 @@ check("keeps the start", seen.captions[2]:GetStart(), 90030)
 check("keeps the end", seen.captions[1]:GetEnd(), 90025)
 check("names the new track", seen.track_name, "Text+ Subtitle 1")
 check("hides the subtitles", seen.subtitle_enabled, false)
-check("reports only success", seen.message, "2 Text+ captions are on video track 2.")
+check("shows no pop-up after a clean run", #seen.messages, 0)
 
 check("leaves gaps above the limit", run({ captions = basic, answers = { Gap = 4 } }).captions[1]:GetEnd(), 90025)
 check("closes gaps up to the limit", run({ captions = basic, answers = { Gap = 5 } }).captions[1]:GetEnd(), 90030)
@@ -161,7 +182,34 @@ check("removes its track when the style is not Text+", #seen.video, 1)
 check("leaves subtitles visible after a failure", seen.subtitle_enabled, true)
 
 check("cancel changes nothing", #run({ captions = basic, cancel = true }).video, 1)
-check("explains missing subtitles", run({}).message:find("no subtitles", 1, true) ~= nil, true)
+local srt = "\239\187\1911\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\nthere\r\n\r\n2\r\n00:00:01,500 --> 00:00:03,000\r\nworld"
+seen = run({ srt = srt, srt_path = "/clips/my.talk.srt" })
+check("reads an srt file", #seen.captions, 2)
+check("reads two line captions", text_of(seen.captions[1]), "Hello\nthere")
+check("offsets srt times by the timeline start", seen.captions[1]:GetStart(), 90025)
+check("shortens overlapping captions", seen.captions[1]:GetEnd(), 90038)
+check("reads the last caption without a final line break", text_of(seen.captions[2]), "world")
+check("names the track after the file", seen.track_name, "Text+ my.talk")
+check("shows the chosen file in the window", seen.controls[1].Options[1], "my.talk")
+seen = run({ captions = basic, srt = srt, srt_path = "/a.srt", answers = { Source = 1 } })
+check("can use a file when the timeline has subtitles", text_of(seen.captions[2]), "world")
+check("leaves the subtitle track alone when using a file", seen.subtitle_enabled, true)
+check("closing the file picker changes nothing", #run({}).video, 1)
+check("explains an unreadable file", run({ srt_path = "/a.srt" }).message:find("could not open", 1, true) ~= nil, true)
+check("explains an empty file", run({ srt_path = "/a.srt", srt = "hi" }).message, "There are no captions in a.")
+seen = run({ srt_path = "/a.srt", srt = "00:00:01,000 --> 00:00:02,000\na\n\n00:00:01,000 --> 00:00:02,000\nb\n" })
+check("joins captions that start together", text_of(seen.captions[1]), "a\nb")
+seen = run({ captions = basic, answers = { Case = 1, Gap = 7 } })
+check("remembers the choices", seen.remembered.Case .. seen.remembered.Gap .. seen.remembered.Style, "17My style")
+check("starts from the remembered choices", run({ captions = basic, remembered = { Case = 1 } }).captions[1].tools[2].inputs.StyledText, "HELLO")
+
+if REAL_SRT then
+    local file = assert(io.open(REAL_SRT, "rb"))
+    local text = file:read("*a")
+    file:close()
+    local _, expected = text:gsub("%-%->", "")
+    check("reads every caption of " .. REAL_SRT, #run({ srt = text, srt_path = REAL_SRT, timeline_rate = "60", template_rate = 60 }).captions, expected)
+end
 check("explains a missing style", run({ captions = basic, no_template = true }).message:find("no Text+ title", 1, true) ~= nil, true)
 
 seen = run({ captions = basic, starts_without_comp = true })
